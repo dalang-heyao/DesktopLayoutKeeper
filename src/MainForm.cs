@@ -311,7 +311,12 @@ public sealed class MainForm : Form
         menu.Items.Add(_menuStartup);
         menu.Items.Add(new ToolStripSeparator());
         var menuExit = new ToolStripMenuItem("退出");
-        menuExit.Click += (_, _) => { _exiting = true; Close(); };
+        menuExit.Click += (_, _) =>
+        {
+            Logger.Info("用户点击托盘菜单「退出」");
+            _exiting = true;
+            Close();
+        };
         menu.Items.Add(menuExit);
 
         _tray.ContextMenuStrip = menu;
@@ -681,7 +686,11 @@ public sealed class MainForm : Form
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
-        if (!_exiting && e.CloseReason == CloseReason.UserClosing)
+        Logger.Info($"FormClosing：原因={e.CloseReason}，主动退出={_exiting}");
+        // 只有托盘菜单「退出」才真正结束进程。其它任何来源的关闭请求——包括
+        // 任务栏右键「关闭窗口」、任务管理器结束任务等会被 WinForms 标成
+        // TaskManagerClosing 的外部 WM_CLOSE——一律取消并隐藏到托盘，避免“闪退”。
+        if (!_exiting)
         {
             e.Cancel = true;
             Hide();

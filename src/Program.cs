@@ -42,6 +42,13 @@ internal static class Program
 
         var store = new LayoutStore();
         Logger.Initialize(store.RootDirectory);
+
+        // 诊断：记录所有异常与退出路径，便于定位“闪退”
+        Application.ThreadException += (_, e) => Logger.Error("UI线程未捕获异常：" + e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            Logger.Error($"AppDomain未处理异常（IsTerminating={e.IsTerminating}）：{e.ExceptionObject}");
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+            Logger.Info($"ProcessExit 事件触发（进程即将结束，ExitCode={Environment.ExitCode}）");
         var settings = AppSettings.Load(store.RootDirectory);
 
         var controller = new LayoutController
@@ -61,6 +68,7 @@ internal static class Program
             Logger.Info("程序启动，自动恢复" + (settings.AutoRestore ? "已开启" : "已关闭")
                         + "，自动保存" + (settings.AutoSave ? "已开启" : "已关闭"));
             Application.Run(new MainForm(controller, settings, startHidden));
+            Logger.Info("Application.Run 返回（消息循环正常结束）");
         }
         catch (Exception ex)
         {
