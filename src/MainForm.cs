@@ -160,8 +160,8 @@ public sealed class MainForm : Form
         StyleCheck(_chkAuto, "显示变化时自动恢复", 18, 228);
 
         StyleCheck(_chkAutoSave, "定时自动备份", 18, 254);
-        _chkAutoSave.SetBounds(18, 254, 96, 22);
-        _numAutoSaveMinutes.SetBounds(116, 255, 58, 23);
+        _chkAutoSave.SetBounds(18, 254, 124, 22);          // 文本 6 个字 + 勾选框，96 宽会被截成“定时自动备”
+        _numAutoSaveMinutes.SetBounds(146, 255, 58, 23);
         _numAutoSaveMinutes.Minimum = LayoutController.MinAutoSaveMinutes;
         _numAutoSaveMinutes.Maximum = LayoutController.MaxAutoSaveMinutes;
         _numAutoSaveMinutes.Increment = 5;
@@ -170,7 +170,7 @@ public sealed class MainForm : Form
         var lblMinutes = new Label
         {
             Text = "分钟",
-            Bounds = new Rectangle(178, 258, 40, 18),
+            Bounds = new Rectangle(208, 258, 40, 18),
             Font = new Font("Microsoft YaHei UI", 8.5F),
             ForeColor = Muted,
             AutoSize = false,
