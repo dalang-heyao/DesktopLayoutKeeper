@@ -133,7 +133,7 @@ public sealed class LayoutController : IDisposable
         _lastSig = _session.ReadSignature();
         _lastKnownGeometry = _lastSig;
         _stableSince = DateTime.UtcNow;
-        _uiContext = SynchronizationContext.Current;
+        _uiContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
 
         // 初值：几何与基准一致时，基准指纹就是当前网格下的正确排列；
         // 几何不一致时留空，等启动检测恢复成功后写入。

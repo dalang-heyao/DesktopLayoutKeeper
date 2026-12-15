@@ -18,6 +18,9 @@ internal static class Program
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        // 在 controller.Start() 之前装好 WinForms 同步上下文：
+        // SystemEvents 在后台线程回调，必须 Post 回 UI 线程执行（STA + WinForms Timer 才能工作）。
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
 
         string? cli = args.FirstOrDefault(a =>
             a.Equals("--save", StringComparison.OrdinalIgnoreCase) ||
