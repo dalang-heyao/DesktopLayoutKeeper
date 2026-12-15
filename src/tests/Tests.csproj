@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>dlk-tests</AssemblyName>
+    <RootNamespace>DesktopLayoutKeeper.Tests</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="..\NativeMethods.cs" Link="NativeMethods.cs" />
+    <Compile Include="..\DesktopSession.cs" Link="DesktopSession.cs" />
+    <Compile Include="..\DesktopId.cs" Link="DesktopId.cs" />
+    <Compile Include="..\LayoutStore.cs" Link="LayoutStore.cs" />
+    <Compile Include="..\LayoutPlanner.cs" Link="LayoutPlanner.cs" />
+    <Compile Include="..\Logger.cs" Link="Logger.cs" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,10 @@
+# build output
+src/bin/
+src/obj/
+src/tests/bin/
+src/tests/obj/
+
+# keep publish/DesktopLayoutKeeper.exe in repo for direct download
+# local / ide
+.vs/
+*.user
