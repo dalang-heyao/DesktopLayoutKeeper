@@ -36,6 +36,7 @@ public sealed class LayoutController : IDisposable
     private DesktopSignature? _lastKnownGeometry;
     private SynchronizationContext? _uiContext;
     private DateTime _stableSince = DateTime.UtcNow;
+    private const int ReconnectRetryLimit = 4;   // 每 800ms 一次，最多 4 次（约 3.2 秒）；实测 1 次即成功
     private bool _pendingRestore;
     private string _pendingReason = "显示环境变化";
     private int _retryAttempt;
@@ -298,7 +299,7 @@ public sealed class LayoutController : IDisposable
                 Logger.Warn("检测到资源管理器已退出，等待其重新启动");
                 SetStatus("资源管理器已退出，等待重启…");
             }
-            // 外壳可能还没把桌面视图建好：短间隔重试几次（最多 8 次，约 6.4 秒）
+            // 外壳可能还没把桌面视图建好：每 800ms 重试，最多 4 次（约 3.2 秒）
             ScheduleReconnectRetry();
             return;
         }
@@ -407,7 +408,7 @@ public sealed class LayoutController : IDisposable
 
     private void ScheduleReconnectRetry()
     {
-        if (_retryAttempt >= 8) return;
+        if (_retryAttempt >= ReconnectRetryLimit) return;
         _retryAttempt++;
         _retryTimer.Stop();
         _retryTimer.Start();
