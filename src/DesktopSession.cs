@@ -257,8 +257,6 @@ public sealed class DesktopSession : IDisposable
         if (NativeMethods.GetClientRect(DefViewHandle, out RECT cr) && cr.Width > 0 && cr.Height > 0)
         {
             _view.GetSpacing(out POINT declared);
-            if (declared.X <= 0) declared.X = 95;
-            if (declared.Y <= 0) declared.Y = 122;
 
             var grid = DetectGrid(list, cr.Width, cr.Height, declared);
             Geometry = new DesktopGeometry

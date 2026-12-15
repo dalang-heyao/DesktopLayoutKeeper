@@ -46,7 +46,6 @@ public sealed class LayoutController : IDisposable
 
     private const int StableMilliseconds = 700;   // 签名需保持不变多久才算“稳定”
     private const int PostDelayMilliseconds = 1200; // 稳定后再等一会儿，让外壳把重排做完
-    private const int MaxAttempts = 3;
     public const int DefaultAutoSaveMinutes = 30;      // 自动保存默认周期
     public const int MinAutoSaveMinutes = 3;           // 低于 120 秒静默期的间隔会被连续跳过，下限设为 3 分钟
     public const int MaxAutoSaveMinutes = 1440;
@@ -181,11 +180,7 @@ public sealed class LayoutController : IDisposable
         Post(() => EvaluateEnvironment($"系统偏好变化（{e.Category}）"));
     }
 
-    private void Post(Action action)
-    {
-        if (_uiContext != null) _uiContext.Post(_ => action(), null);
-        else action();
-    }
+    private void Post(Action action) => _uiContext?.Post(_ => action(), null);
 
     /// <summary>
     /// 外壳（任务栏/资源管理器）重启广播（TaskbarCreated）。立即触发一次环境判定，
@@ -362,7 +357,7 @@ public sealed class LayoutController : IDisposable
 
         CurrentIconCount = sig.Value.ItemCount;
 
-        if (_lastSig == null || !_lastSig.Value.GeometryEquals(sig.Value))
+        if (_lastSig == null || !_lastSig.Value.SameGeometryAs(sig.Value))
         {
             _lastSig = sig;
             _lastKnownGeometry = sig;
@@ -619,9 +614,7 @@ public sealed class LayoutController : IDisposable
         bool folded = false;
         if (Layout != null && GeometryDiffers(Layout.Display, doc.Display))
         {
-            var geom = _session.Geometry;
-            if (geom == null) return;
-            doc = LayoutPlanner.FoldChanges(Layout, doc, geom);
+            doc = LayoutPlanner.FoldChanges(Layout, doc, _session.Geometry!);
             folded = true;
         }
 
@@ -664,19 +657,9 @@ public sealed class LayoutController : IDisposable
                 await Task.Delay(PostDelayMilliseconds);
             }
 
-            RestoreResult? result = null;
-            for (int attempt = 1; attempt <= MaxAttempts; attempt++)
-            {
-                result = RestoreCore($"{reason}{(attempt > 1 ? $"（第 {attempt} 次尝试）" : "")}");
-                if (result.Success) break;
-                if (attempt < MaxAttempts) await Task.Delay(800 * attempt);
-            }
-
-            if (result != null)
-            {
-                SetStatusQuiet(result.Message);
-                if (!result.Success) Logger.Error("恢复未完全成功：" + result.Message);
-            }
+            var result = RestoreCore(reason);
+            SetStatusQuiet(result.Message);
+            if (!result.Success) Logger.Error("恢复未完全成功：" + result.Message);
         }
         catch (Exception ex)
         {
