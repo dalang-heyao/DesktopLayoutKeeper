@@ -31,7 +31,7 @@ public sealed class MainForm : Form
     // 自动行为
     private readonly CheckBox _chkAuto = new();
     private readonly CheckBox _chkAutoSave = new();
-    private readonly NumericUpDown _numAutoSaveMinutes = new();
+    private readonly FlatNumberBox _numAutoSaveMinutes = new();
     private readonly CheckBox _chkStartup = new();
 
     // 底部
@@ -161,16 +161,15 @@ public sealed class MainForm : Form
 
         StyleCheck(_chkAutoSave, "定时自动备份", 18, 254);
         _chkAutoSave.SetBounds(18, 254, 124, 22);          // 文本 6 个字 + 勾选框，96 宽会被截成“定时自动备”
-        _numAutoSaveMinutes.SetBounds(146, 255, 58, 23);
+        // 与复选框同一行垂直居中：checkbox(254..276, 中心 265)，数字框 253..277 中心 265
+        _numAutoSaveMinutes.SetBounds(144, 253, 64, 24);
         _numAutoSaveMinutes.Minimum = LayoutController.MinAutoSaveMinutes;
         _numAutoSaveMinutes.Maximum = LayoutController.MaxAutoSaveMinutes;
         _numAutoSaveMinutes.Increment = 5;
-        _numAutoSaveMinutes.Font = new Font("Microsoft YaHei UI", 9F);
-        _numAutoSaveMinutes.BorderStyle = BorderStyle.FixedSingle;
         var lblMinutes = new Label
         {
             Text = "分钟",
-            Bounds = new Rectangle(208, 258, 40, 18),
+            Bounds = new Rectangle(214, 257, 40, 18),
             Font = new Font("Microsoft YaHei UI", 8.5F),
             ForeColor = Muted,
             AutoSize = false,
@@ -344,7 +343,7 @@ public sealed class MainForm : Form
         _numAutoSaveMinutes.ValueChanged += (_, _) =>
         {
             if (_suppressIntervalEvents) return;
-            SetAutoSaveMinutes((int)_numAutoSaveMinutes.Value);
+            SetAutoSaveMinutes(_numAutoSaveMinutes.Value);
         };
         _chkStartup.CheckedChanged += (_, _) =>
         {
