@@ -350,6 +350,45 @@ public sealed class LayoutController : IDisposable
             _pendingRestore = false;
             _ = RunRestoreAsync("显示环境变化", applyDelay: true);
         }
+
+        // 系统事件触发但几何签名没变：仍核对一次图标实际单元（约 6ms，只在事件时做，轮询不做）。
+        // 显示器状态切换/休眠唤醒/切输入源等场景下，外壳可能重排图标却不动分辨率与 DPI；
+        // 不校验的话这种“错位”会被当成没变化而一直不恢复。发现偏离基准就排一次恢复。
+        if (reason != "兜底轮询" && !_pendingRestore)
+            VerifyArrangementOnEvent(reason);
+    }
+
+    /// <summary>
+    /// 事件路径的排列校验：几何没变时检查图标是否仍落在基准计划的单元上。
+    /// 有偏离才置 _pendingRestore（由下一次兜底轮询在稳定期后真正恢复）。
+    /// 仅在保留自动恢复、已有基准、非“自动排列图标”、且当前不忙时执行。
+    /// </summary>
+    private void VerifyArrangementOnEvent(string reason)
+    {
+        if (Layout == null || !AutoRestoreEnabled || _busy) return;
+        var geom = _session.Geometry;
+        if (geom == null) return;
+        if (ReadViewFlags().autoArrange) return; // 系统会持续重排，恢复无意义
+        if (!_session.Enumerate(out _)) return;
+        geom = _session.Geometry;
+        if (geom == null) return;
+        CurrentIconCount = _session.Items.Count;
+
+        var plan = LayoutPlanner.Plan(Layout, _session.Items, geom);
+        if (plan.Placements.Count == 0) return;
+        int bad = 0;
+        foreach (var p in plan.Placements)
+        {
+            var actual = _session.GetPosition(p.Item);
+            if (Math.Abs(actual.X - p.X) > 2 || Math.Abs(actual.Y - p.Y) > 2) bad++;
+        }
+        if (bad == 0) return;
+
+        _pendingRestore = true;
+        _stableSince = DateTime.UtcNow;
+        Logger.Info($"系统事件（{reason}）后发现 {bad}/{plan.Placements.Count} 个图标偏离基准（几何未变），等待稳定后自动恢复");
+        SetStatus("检测到图标被重排，等待稳定后恢复…");
+        StateChanged?.Invoke();
     }
 
     private string DescribeChange()
