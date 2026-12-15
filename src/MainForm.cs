@@ -286,6 +286,7 @@ public sealed class MainForm : Form
         {
             Renderer = new TrayMenuRenderer(),
             ShowCheckMargin = true,
+            ShowImageMargin = false,   // 同时留图像列+勾选列会把文字挤到很右，对勾远远落在左边
             BackColor = Color.White,
             Font = new Font("Microsoft YaHei UI", 9F),
             Padding = new Padding(4),
