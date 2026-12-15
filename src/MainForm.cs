@@ -684,6 +684,16 @@ public sealed class MainForm : Form
         UpdateUi();
     }
 
+    private static readonly uint WmTaskbarCreated = NativeMethods.RegisterWindowMessageW("TaskbarCreated");
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        // 资源管理器/任务栏重启后系统会广播 TaskbarCreated：立刻重连并判定，不必等 5 秒轮询
+        if (m.Msg == (int)WmTaskbarCreated)
+            _controller.NotifyExplorerRestarted();
+    }
+
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
         Logger.Info($"FormClosing：原因={e.CloseReason}，主动退出={_exiting}");

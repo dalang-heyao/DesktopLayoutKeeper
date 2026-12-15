@@ -25,7 +25,8 @@ public sealed class LayoutController : IDisposable
 {
     private readonly LayoutStore _store = new();
     private readonly DesktopSession _session = new();
-    private readonly System.Windows.Forms.Timer _poll;
+    private readonly System.Windows.Forms.Timer _stableTimer;   // 一次性：稳定期后触发挂起的恢复
+    private readonly System.Windows.Forms.Timer _retryTimer;    // 一次性：重连桌面失败时的短重试
     private readonly System.Windows.Forms.Timer _autoStartTimer;
     private readonly System.Windows.Forms.Timer _autoSaveTimer;
 
@@ -36,13 +37,16 @@ public sealed class LayoutController : IDisposable
     private SynchronizationContext? _uiContext;
     private DateTime _stableSince = DateTime.UtcNow;
     private bool _pendingRestore;
+    private string _pendingReason = "显示环境变化";
+    private int _retryAttempt;
+    // 当前网格下"正确排列"的位置指纹（Id|格子X,格子Y 按 Id 排序串联）。恢复成功/保存/启动确认时更新。
+    private string? _expectedFingerprint;
     private bool _busy;
     private bool _systemEventsHooked;
 
     private const int StableMilliseconds = 700;   // 签名需保持不变多久才算“稳定”
     private const int PostDelayMilliseconds = 1200; // 稳定后再等一会儿，让外壳把重排做完
     private const int MaxAttempts = 3;
-    private const int FallbackPollMilliseconds = 5000; // 兜底轮询；正常情况由事件驱动
     public const int DefaultAutoSaveMinutes = 30;      // 自动保存默认周期
     public const int MinAutoSaveMinutes = 3;           // 低于 120 秒静默期的间隔会被连续跳过，下限设为 3 分钟
     public const int MaxAutoSaveMinutes = 1440;
@@ -107,10 +111,11 @@ public sealed class LayoutController : IDisposable
         if (Layout != null)
             Logger.Info($"已载入布局：{Layout.Items.Count} 个图标，保存于 {Layout.SavedAt:yyyy-MM-dd HH:mm:ss}，{Layout.Display}");
 
-        // 轮询改为兜底手段：只在“系统没发事件”时兜住（例如资源管理器被强杀后重启）。
-        // 主体是下面 Start() 里订阅的系统显示设置事件，平时不产生任何周期性开销。
-        _poll = new System.Windows.Forms.Timer { Interval = FallbackPollMilliseconds };
-        _poll.Tick += OnPollTick;
+        // 纯事件驱动：不再有周期性轮询。稳定计时与重连重试都各用一次性定时器。
+        _stableTimer = new System.Windows.Forms.Timer { Interval = StableMilliseconds };
+        _stableTimer.Tick += OnStableTick;
+        _retryTimer = new System.Windows.Forms.Timer { Interval = 800 };
+        _retryTimer.Tick += (_, _) => { _retryTimer.Stop(); EvaluateEnvironment("资源管理器重启重试"); };
 
         _autoStartTimer = new System.Windows.Forms.Timer { Interval = 2500 };
         _autoStartTimer.Tick += OnStartupTick;
@@ -130,9 +135,13 @@ public sealed class LayoutController : IDisposable
         _stableSince = DateTime.UtcNow;
         _uiContext = SynchronizationContext.Current;
 
+        // 初值：几何与基准一致时，基准指纹就是当前网格下的正确排列；
+        // 几何不一致时留空，等启动检测恢复成功后写入。
+        if (Layout != null && CurrentGeometry != null && !GeometryDiffers(Layout.Display, CurrentGeometry))
+            _expectedFingerprint = Fingerprint(Layout);
+
         HookSystemEvents();
 
-        _poll.Start();
         _autoStartTimer.Start();
         // 始终启动计时器：开关随时可能在界面/托盘里被切换，Tick 内会先检查 AutoSaveEnabled
         _autoSaveTimer.Start();
@@ -149,11 +158,11 @@ public sealed class LayoutController : IDisposable
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
             SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
             _systemEventsHooked = true;
-            Logger.Info("已订阅系统显示设置变化事件（事件驱动，轮询仅作兜底）");
+            Logger.Info("已订阅系统显示事件（纯事件驱动，无轮询）");
         }
         catch (Exception ex)
         {
-            Logger.Warn("订阅系统显示事件失败，将仅依赖兜底轮询：" + ex.Message);
+            Logger.Warn("订阅系统显示事件失败：" + ex.Message);
         }
     }
 
@@ -176,6 +185,16 @@ public sealed class LayoutController : IDisposable
     {
         if (_uiContext != null) _uiContext.Post(_ => action(), null);
         else action();
+    }
+
+    /// <summary>
+    /// 外壳（任务栏/资源管理器）重启广播（TaskbarCreated）。立即触发一次环境判定，
+    /// 走"重连 + 几何是否变化 / 位置指纹核对"分支。
+    /// </summary>
+    public void NotifyExplorerRestarted()
+    {
+        Logger.Info("收到外壳广播 TaskbarCreated（任务栏/资源管理器重启）");
+        Post(() => EvaluateEnvironment("资源管理器重启"));
     }
 
     /// <summary>手动刷新：重新连接并读取当前几何与图标数量。</summary>
@@ -201,6 +220,21 @@ public sealed class LayoutController : IDisposable
         {
             SetStatus("启动检测到显示设置与保存时不一致，正在恢复…");
             _ = RunRestoreAsync("程序启动", applyDelay: true);
+            return;
+        }
+
+        // 几何与基准一致：核对当前图标排列是否仍与基准相同，乱了就恢复
+        _expectedFingerprint ??= Fingerprint(Layout);
+        if (_session.Enumerate(out _) && _session.Geometry != null)
+        {
+            CurrentIconCount = _session.Items.Count;
+            CurrentGeometry = _session.Geometry;
+            if (ComputeArrangementFingerprint(_session.Geometry) != _expectedFingerprint)
+            {
+                Logger.Info("启动检测：图标排列与基准不一致，开始恢复…");
+                SetStatus("启动检测到图标排列与基准不一致，正在恢复…");
+                _ = RunRestoreAsync("程序启动", applyDelay: true);
+            }
         }
     }
 
@@ -247,17 +281,12 @@ public sealed class LayoutController : IDisposable
             Logger.Info($"已连接桌面：{CurrentIconCount} 个图标，视图 {CurrentGeometry?.ViewWidth}×{CurrentGeometry?.ViewHeight}，网格 {CurrentGeometry?.SpacingX}×{CurrentGeometry?.SpacingY}");
     }
 
-    private void OnPollTick(object? sender, EventArgs e)
-    {
-        // 兜底：正常情况下系统事件已经处理过，这里只做一次约 20µs 的廉价核对
-        EvaluateEnvironment("兜底轮询");
-    }
-
     /// <summary>
-    /// 环境判定统一入口（系统事件与兜底轮询都走这里）。
+    /// 环境判定统一入口（全部由系统事件触发：显示设置变化 / 系统偏好变化 /
+    /// 外壳广播 TaskbarCreated；没有周期性轮询）。
     ///
-    /// 关键成本控制：只有几何真正变化时才做完整枚举（要解析全部图标名，约 5.8ms），
-    /// 平时只用轻量签名（客户区 + DPI + 间距 + 显示器，约 20µs）。
+    /// 几何签名（客户区 + DPI + 间距 + 显示器 + 桌面窗口句柄）变了 → 完整枚举并恢复；
+    /// 没变 → 用位置指纹核对一次图标排列，乱了也恢复。
     /// </summary>
     private void EvaluateEnvironment(string reason)
     {
@@ -270,10 +299,12 @@ public sealed class LayoutController : IDisposable
             {
                 _lastSig = null;
                 _stableSince = DateTime.UtcNow;
-                _pendingRestore = AutoRestoreEnabled;
+                _pendingRestore = false;
                 Logger.Warn("检测到资源管理器已退出，等待其重新启动");
                 SetStatus("资源管理器已退出，等待重启…");
             }
+            // 外壳可能还没把桌面视图建好：短间隔重试几次（最多 8 次，约 6.4 秒）
+            ScheduleReconnectRetry();
             return;
         }
 
@@ -283,15 +314,16 @@ public sealed class LayoutController : IDisposable
             if (!_session.Connect(out string err))
             {
                 Logger.Warn("重新连接桌面失败：" + err);
+                ScheduleReconnectRetry();
                 return;
             }
+            _retryAttempt = 0;
             var newSig = _session.ReadSignature();
             _lastSig = newSig;
             _stableSince = DateTime.UtcNow;
 
-            // 资源管理器重启后是否需要重排，取决于"显示几何"有没有变：
-            //   没变 → Windows 已从注册表还原了位置，此时覆盖只会抹掉用户未保存的改动
-            //   变了 → 通常已被系统重排乱掉，需要恢复
+            // 资源管理器重启后：几何变了直接排恢复；几何没变也不能盲信外壳还原的位置
+            // （实测重启后图标可能被打乱），用位置指纹核对，不一致同样恢复。
             bool geometryChanged = newSig == null
                                    || _lastKnownGeometry == null
                                    || !_lastKnownGeometry.Value.SameGeometryAs(newSig.Value);
@@ -299,14 +331,21 @@ public sealed class LayoutController : IDisposable
 
             if (geometryChanged && AutoRestoreEnabled)
             {
+                _pendingReason = "资源管理器重启";
                 _pendingRestore = true;
+                StartStableTimer();
                 Logger.Info("资源管理器已重启，且显示几何与重启前不同，将恢复布局");
                 SetStatus("资源管理器已重启且显示设置变化，等待稳定后恢复…");
             }
             else
             {
-                Logger.Info("资源管理器已重启，显示几何未变，保留系统自行恢复的位置（不覆盖手动调整）");
-                SetStatus("资源管理器已重启，显示设置未变，未重排");
+                Logger.Info("资源管理器已重启，显示几何未变，核对图标位置是否与基准一致…");
+                VerifyArrangement("资源管理器重启");
+                if (!_pendingRestore)
+                {
+                    Logger.Info("资源管理器已重启，显示设置未变，图标位置与基准一致，未重排");
+                    SetStatus("资源管理器已重启，显示设置未变，未重排");
+                }
             }
             StateChanged?.Invoke();
             return;
@@ -337,57 +376,91 @@ public sealed class LayoutController : IDisposable
             Logger.Info($"显示环境变化（{reason}）：{DescribeChange()}");
             if (AutoRestoreEnabled)
             {
+                _pendingReason = "显示环境变化";
                 _pendingRestore = true;
+                StartStableTimer();
                 SetStatus("检测到显示设置变化，等待稳定后恢复…");
             }
             StateChanged?.Invoke();
             return;
         }
 
-        if (_pendingRestore && AutoRestoreEnabled &&
-            (DateTime.UtcNow - _stableSince).TotalMilliseconds >= StableMilliseconds)
-        {
-            _pendingRestore = false;
-            _ = RunRestoreAsync("显示环境变化", applyDelay: true);
-        }
+        // 系统事件触发但几何签名没变（显示器状态切换/休眠唤醒/切输入源等）：
+        // 用位置指纹核对一次图标排列，不一致就排恢复。
+        VerifyArrangement(reason);
+    }
 
-        // 系统事件触发但几何签名没变：仍核对一次图标实际单元（约 6ms，只在事件时做，轮询不做）。
-        // 显示器状态切换/休眠唤醒/切输入源等场景下，外壳可能重排图标却不动分辨率与 DPI；
-        // 不校验的话这种“错位”会被当成没变化而一直不恢复。发现偏离基准就排一次恢复。
-        if (reason != "兜底轮询" && !_pendingRestore)
-            VerifyArrangementOnEvent(reason);
+    private void StartStableTimer()
+    {
+        _stableTimer.Stop();
+        _stableTimer.Start();
+    }
+
+    /// <summary>稳定期到：只负责把挂起的恢复真正发出去（再在 RunRestoreAsync 内等 1.2 秒）。</summary>
+    private void OnStableTick(object? sender, EventArgs e)
+    {
+        _stableTimer.Stop();
+        if (_busy || !_pendingRestore || !AutoRestoreEnabled) return;
+        if ((DateTime.UtcNow - _stableSince).TotalMilliseconds < StableMilliseconds)
+        {
+            _stableTimer.Start();
+            return;
+        }
+        _pendingRestore = false;
+        _ = RunRestoreAsync(_pendingReason, applyDelay: true);
+    }
+
+    private void ScheduleReconnectRetry()
+    {
+        if (_retryAttempt >= 8) return;
+        _retryAttempt++;
+        _retryTimer.Stop();
+        _retryTimer.Start();
     }
 
     /// <summary>
-    /// 事件路径的排列校验：几何没变时检查图标是否仍落在基准计划的单元上。
-    /// 有偏离才置 _pendingRestore（由下一次兜底轮询在稳定期后真正恢复）。
-    /// 仅在保留自动恢复、已有基准、非“自动排列图标”、且当前不忙时执行。
+    /// 把"每个图标在哪一格"压成一个字符串指纹：Id|格子X,格子Y;（按 Id 排序）。
+    /// 和基准的 Fingerprint 格式完全一致，直接字符串相等即可判断排列有没有变。
     /// </summary>
-    private void VerifyArrangementOnEvent(string reason)
+    private string ComputeArrangementFingerprint(DesktopGeometry geom)
     {
-        if (Layout == null || !AutoRestoreEnabled || _busy) return;
-        var geom = _session.Geometry;
-        if (geom == null) return;
+        var originX = geom.OriginX >= 0 ? geom.OriginX : 0;
+        var originY = geom.OriginY >= 0 ? geom.OriginY : 0;
+        var sb = new StringBuilder(_session.Items.Count * 48);
+        foreach (var item in _session.Items.OrderBy(i => DesktopId.Canonicalize(i.Id), StringComparer.OrdinalIgnoreCase))
+        {
+            var id = DesktopId.Canonicalize(item.Id);
+            var pos = item.Position;
+            sb.Append(id).Append('|')
+              .Append(LayoutPlanner.CellOf(pos.X, geom.SpacingX, originX)).Append(',')
+              .Append(LayoutPlanner.CellOf(pos.Y, geom.SpacingY, originY)).Append(';');
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// 事件路径的排列校验：整体算一个位置指纹，与"上次确认正确"的指纹比较；
+    /// 不一致就挂起恢复（稳定期后由一次性定时器触发）。
+    /// 仅在自动恢复开、有基准指纹、非“自动排列图标”、不忙且无挂起恢复时执行。
+    /// </summary>
+    private void VerifyArrangement(string reason)
+    {
+        if (Layout == null || !AutoRestoreEnabled || _busy || _pendingRestore) return;
+        if (_expectedFingerprint == null) return;
         if (ReadViewFlags().autoArrange) return; // 系统会持续重排，恢复无意义
         if (!_session.Enumerate(out _)) return;
-        geom = _session.Geometry;
+        var geom = _session.Geometry;
         if (geom == null) return;
         CurrentIconCount = _session.Items.Count;
 
-        var plan = LayoutPlanner.Plan(Layout, _session.Items, geom);
-        if (plan.Placements.Count == 0) return;
-        int bad = 0;
-        foreach (var p in plan.Placements)
-        {
-            var actual = _session.GetPosition(p.Item);
-            if (Math.Abs(actual.X - p.X) > 2 || Math.Abs(actual.Y - p.Y) > 2) bad++;
-        }
-        if (bad == 0) return;
+        if (ComputeArrangementFingerprint(geom) == _expectedFingerprint) return;
 
+        _pendingReason = "图标位置校验";
         _pendingRestore = true;
         _stableSince = DateTime.UtcNow;
-        Logger.Info($"系统事件（{reason}）后发现 {bad}/{plan.Placements.Count} 个图标偏离基准（几何未变），等待稳定后自动恢复");
+        Logger.Info($"系统事件（{reason}）后发现图标排列与基准不一致，等待稳定后自动恢复");
         SetStatus("检测到图标被重排，等待稳定后恢复…");
+        StartStableTimer();
         StateChanged?.Invoke();
     }
 
@@ -489,6 +562,7 @@ public sealed class LayoutController : IDisposable
         Layout = doc;
         CurrentGeometry = geom;
         CurrentIconCount = _session.Items.Count;
+        _expectedFingerprint = Fingerprint(doc);
 
         var flags = ReadViewFlags();
         message = $"已保存 {doc.Items.Count} 个图标（{geom.Cols}×{geom.Rows} 网格，{doc.Display}）";
@@ -538,6 +612,8 @@ public sealed class LayoutController : IDisposable
             return;
         }
 
+        string currentArrangement = Fingerprint(doc); // 当前网格下桌面实际排列的指纹
+
         // 几何与基准不同：不直接写盘，而是把「实际位置 − 基准映射过来的期望位置」这点偏移折算回基准。
         // 基准永远用它自己那套网格表达，所以来回切分辨率不会逐次漂移，也不必为每个分辨率各存一份。
         bool folded = false;
@@ -565,6 +641,7 @@ public sealed class LayoutController : IDisposable
         Layout = doc;
         CurrentGeometry = _session.Geometry;
         CurrentIconCount = _session.Items.Count;
+        _expectedFingerprint = currentArrangement;
         Logger.Info(folded
             ? $"已按当前显示折算回基准并保存 {doc.Items.Count} 个图标（{AutoSaveMinutes} 分钟定期）→ {_store.LayoutPath}"
             : $"已自动保存 {doc.Items.Count} 个图标（{AutoSaveMinutes} 分钟定期）→ {_store.LayoutPath}");
@@ -763,6 +840,13 @@ public sealed class LayoutController : IDisposable
         if (result.Failed > 0) parts.Add($"{result.Failed} 个未能放到目标位置");
 
         result.Success = result.Failed == 0;
+        if (result.Success && _session.Enumerate(out _) && _session.Geometry != null)
+        {
+            // 恢复后重新枚举（位置与顺序已被外壳更新），把当前排列记为新的“正确指纹”
+            CurrentGeometry = _session.Geometry;
+            CurrentIconCount = _session.Items.Count;
+            _expectedFingerprint = ComputeArrangementFingerprint(_session.Geometry);
+        }
         result.Message = string.Join("，", parts);
         if (result.Failed > 0)
             result.Message += result.AutoArrangeSuspected
@@ -806,8 +890,10 @@ public sealed class LayoutController : IDisposable
             _systemEventsHooked = false;
         }
 
-        _poll.Stop();
-        _poll.Dispose();
+        _stableTimer.Stop();
+        _stableTimer.Dispose();
+        _retryTimer.Stop();
+        _retryTimer.Dispose();
         _autoStartTimer.Stop();
         _autoStartTimer.Dispose();
         _autoSaveTimer.Stop();

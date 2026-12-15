@@ -31,6 +31,8 @@ public enum Sigdn
 
 public static class NativeMethods
 {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern uint RegisterWindowMessageW(string lpString);
     public const int WM_GETISHELLBROWSER = 0x0407;
     public const int SWC_DESKTOP = 8;
     public const int SWFO_NEEDDISPATCH = 1;
