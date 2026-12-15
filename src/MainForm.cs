@@ -1,5 +1,4 @@
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
 namespace DesktopLayoutKeeper;
@@ -286,10 +285,7 @@ public sealed class MainForm : Form
         {
             Renderer = new TrayMenuRenderer(),
             ShowCheckMargin = true,
-            ShowImageMargin = false,   // 同时留图像列+勾选列会把文字挤到很右，对勾远远落在左边
-            BackColor = Color.White,
-            Font = new Font("Microsoft YaHei UI", 9F),
-            Padding = new Padding(4),
+            ShowImageMargin = false,   // 只留勾选列，避免对勾远远挂在左边、文字被顶很远
         };
         var menuShow = new ToolStripMenuItem("显示主窗口");
         menuShow.Click += (_, _) => ShowMainWindow();
@@ -717,77 +713,23 @@ public sealed class MainForm : Form
     }
 
     /// <summary>
-    /// 托盘菜单整块自绘：白底、1px 浅边框、圆角浅蓝悬停块、蓝色手绘对勾、细分隔线，
-    /// 与主窗口的扁平风格一致（阴影与弹窗圆角由系统 DWM 负责）。
+    /// 托盘菜单渲染：勾选项只画一个对勾，不画默认渲染器那层浅蓝色勾选框，
+    /// 避免和整行选中时的蓝色高亮框叠在一起显得杂乱。
     /// </summary>
     private sealed class TrayMenuRenderer : ToolStripProfessionalRenderer
     {
-        private static readonly Color MenuBg = Color.White;
-        private static readonly Color BorderColor = Color.FromArgb(227, 231, 238);
-        private static readonly Color ItemHot = Color.FromArgb(238, 244, 255);
-        private static readonly Color Ink = Color.FromArgb(31, 41, 55);
-        private static readonly Color DisabledInk = Color.FromArgb(156, 163, 175);
-        private static readonly Color SeparatorInk = Color.FromArgb(232, 236, 242);
-        private static readonly Color Accent = Color.FromArgb(37, 99, 235);
-
-        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
-        {
-            e.Graphics.Clear(MenuBg);
-        }
-
-        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
-        {
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.None;
-            using var pen = new Pen(BorderColor, 1f);
-            g.DrawRectangle(pen, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
-        }
-
-        /// <summary>不再画默认的灰色勾选列背景（白底统一由 OnRenderToolStripBackground 画）。</summary>
-        protected override void OnRenderImageMargin(ToolStripRenderEventArgs e) { }
-
-        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
-        {
-            if (!e.Item.Selected || !e.Item.Enabled) return;
-            var rect = new Rectangle(4, 1, e.Item.Width - 8, e.Item.Height - 2);
-            if (rect.Width <= 0 || rect.Height <= 0) return;
-            var g = e.Graphics;
-            var old = g.SmoothingMode;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            using var path = RoundRect(rect, 4);
-            using var brush = new SolidBrush(ItemHot);
-            g.FillPath(brush, path);
-            g.SmoothingMode = old;
-        }
-
-        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
-        {
-            if (string.IsNullOrEmpty(e.Text)) return;
-            var color = e.Item.Enabled ? Ink : DisabledInk;
-            var font = e.TextFont ?? e.Item.Font;
-            TextRenderer.DrawText(e.Graphics, e.Text, font, e.TextRectangle, color,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
-        }
-
-        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
-        {
-            int y = e.Item.Height / 2;
-            using var pen = new Pen(SeparatorInk, 1f);
-            e.Graphics.DrawLine(pen, 10, y, e.Item.Width - 10, y);
-        }
-
         protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
         {
             var g = e.Graphics;
             var oldMode = g.SmoothingMode;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             var r = e.ImageRectangle;
             if (r.Width <= 0 || r.Height <= 0) { g.SmoothingMode = oldMode; return; }
-            using var pen = new Pen(Accent, 1.8f)
+            using var pen = new Pen(Color.FromArgb(32, 32, 36), 1.8f)
             {
-                StartCap = LineCap.Round,
-                EndCap = LineCap.Round,
-                LineJoin = LineJoin.Round,
+                StartCap = System.Drawing.Drawing2D.LineCap.Round,
+                EndCap = System.Drawing.Drawing2D.LineCap.Round,
+                LineJoin = System.Drawing.Drawing2D.LineJoin.Round,
             };
             var pts = new[]
             {
@@ -797,18 +739,6 @@ public sealed class MainForm : Form
             };
             g.DrawLines(pen, pts);
             g.SmoothingMode = oldMode;
-        }
-
-        private static GraphicsPath RoundRect(Rectangle r, int radius)
-        {
-            int d = radius * 2;
-            var p = new GraphicsPath();
-            p.AddArc(r.X, r.Y, d, d, 180, 90);
-            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            p.CloseFigure();
-            return p;
         }
     }
 
